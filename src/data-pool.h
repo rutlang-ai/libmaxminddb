@@ -6,6 +6,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // Keep the block array fixed so that its own growth does not need a rarely used
 // reallocation path. Even starting with one struct, 32 geometrically growing
 // blocks cover every practical allocation; the last block may be clamped to the
@@ -53,5 +57,9 @@ MMDB_data_pool_s *data_pool_new(size_t const, size_t const);
 void data_pool_destroy(MMDB_data_pool_s *const);
 MMDB_entry_data_list_s *data_pool_alloc(MMDB_data_pool_s *const);
 MMDB_entry_data_list_s *data_pool_to_list(MMDB_data_pool_s *const);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

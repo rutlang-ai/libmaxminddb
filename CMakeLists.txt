@@ -1,7 +1,7 @@
 cmake_minimum_required (VERSION 3.9...3.30)
 
 project(maxminddb
-  LANGUAGES C
+  LANGUAGES C CXX
   VERSION 1.14.1
 )
 set(MAXMINDDB_SOVERSION 0.0.7)
@@ -16,6 +16,8 @@ option(BUILD_TESTING "Build test programs" ON)
 option(BUILD_FUZZING "Build with fuzzer" OFF)
 option(MAXMINDDB_BUILD_BINARIES "Build binaries" ON)
 option(MAXMINDDB_INSTALL "Generate the install target" ON)
+option(MAXMINDDB_USE_SAFECPP "Harden libmaxminddb with rutlang-ai/safecpp (freestanding C++23, zero libstdc++)" ON)
+set(MAXMINDDB_SAFECPP_DIR "" CACHE PATH "Optional local path to rutlang-ai/safecpp checkout")
 
 include(GNUInstallDirs)
 
@@ -48,6 +50,30 @@ add_library(maxminddb
   src/data-pool.c
 )
 add_library(maxminddb::maxminddb ALIAS maxminddb)
+
+if(MAXMINDDB_USE_SAFECPP)
+  if(MAXMINDDB_SAFECPP_DIR)
+    set(_MMDB_SAFECPP_INCLUDE_DIR "${MAXMINDDB_SAFECPP_DIR}/include")
+  else()
+    include(FetchContent)
+    FetchContent_Declare(
+      safecpp
+      GIT_REPOSITORY https://github.com/rutlang-ai/safecpp.git
+      GIT_TAG be3746c77ef8bbf857ed1e51268f0dd2df93d622
+      GIT_SHALLOW TRUE)
+    set(SAFECPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(SAFECPP_BUILD_CLANG_PLUGIN OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(safecpp)
+    set(_MMDB_SAFECPP_INCLUDE_DIR "${safecpp_SOURCE_DIR}/include")
+  endif()
+  set_source_files_properties(src/maxminddb.c src/data-pool.c PROPERTIES
+    LANGUAGE CXX
+    COMPILE_OPTIONS "-std=c++23;-fno-exceptions;-fno-rtti;-fno-threadsafe-statics;-fno-unwind-tables;-fno-asynchronous-unwind-tables;-Wno-deprecated;-Wno-switch-enum;-Wno-pedantic;-Wno-writable-strings;-Wno-reorder-init-list"
+  )
+  target_include_directories(maxminddb SYSTEM PRIVATE "${_MMDB_SAFECPP_INCLUDE_DIR}")
+  target_compile_definitions(maxminddb PRIVATE MAXMINDDB_USE_SAFECPP=1)
+  set_target_properties(maxminddb PROPERTIES LINKER_LANGUAGE C)
+endif()
 
 set_target_properties(maxminddb PROPERTIES VERSION ${MAXMINDDB_SOVERSION})
 

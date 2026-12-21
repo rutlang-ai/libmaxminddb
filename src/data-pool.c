@@ -9,10 +9,15 @@
 #include <stddef.h>
 #include <stdlib.h>
 
+#if defined(MAXMINDDB_USE_SAFECPP)
+#include <safecpp/checked_arithmetic.h>
+#endif
+
 // Allocate an MMDB_data_pool_s. It initially has space for up to size
 // MMDB_entry_data_list_s structs. Its total capacity will not exceed max_size.
 MMDB_data_pool_s *data_pool_new(size_t const size, size_t const max_size) {
-    MMDB_data_pool_s *const pool = calloc(1, sizeof(MMDB_data_pool_s));
+    MMDB_data_pool_s *const pool =
+        (MMDB_data_pool_s *)calloc(1, sizeof(MMDB_data_pool_s));
     if (!pool) {
         return NULL;
     }
@@ -30,7 +35,8 @@ MMDB_data_pool_s *data_pool_new(size_t const size, size_t const max_size) {
         return NULL;
     }
     pool->size = initial_size;
-    pool->blocks[0] = calloc(pool->size, sizeof(MMDB_entry_data_list_s));
+    pool->blocks[0] = (MMDB_entry_data_list_s *)calloc(
+        pool->size, sizeof(MMDB_entry_data_list_s));
     if (!pool->blocks[0]) {
         data_pool_destroy(pool);
         return NULL;
@@ -54,8 +60,15 @@ bool can_multiply(size_t const max, size_t const m, size_t const n) {
     if (m == 0) {
         return false;
     }
-
+#if defined(MAXMINDDB_USE_SAFECPP)
+    size_t product = 0;
+    if (safecpp::mul_overflow(m, n, &product)) {
+        return false;
+    }
+    return product <= max;
+#else
     return n <= max / m;
+#endif
 }
 
 // Clean up the data pool.
@@ -91,11 +104,19 @@ MMDB_entry_data_list_s *data_pool_alloc(MMDB_data_pool_s *const pool) {
 
     // Take it from a new block of memory.
 
-    size_t const new_index = pool->index + 1;
+    size_t new_index = pool->index;
+#if defined(MAXMINDDB_USE_SAFECPP)
+    if (!safecpp::try_add_to(&new_index, size_t{1}) ||
+        new_index >= DATA_POOL_NUM_BLOCKS) {
+        return NULL;
+    }
+#else
+    new_index += 1;
     if (new_index == DATA_POOL_NUM_BLOCKS) {
         // See the comment about not growing this on DATA_POOL_NUM_BLOCKS.
         return NULL;
     }
+#endif
 
     size_t const remaining = pool->max_size - pool->capacity;
     size_t new_size = remaining;
@@ -106,7 +127,8 @@ MMDB_entry_data_list_s *data_pool_alloc(MMDB_data_pool_s *const pool) {
     if (!can_multiply(SIZE_MAX, new_size, sizeof(MMDB_entry_data_list_s))) {
         return NULL;
     }
-    pool->blocks[new_index] = calloc(new_size, sizeof(MMDB_entry_data_list_s));
+    pool->blocks[new_index] = (MMDB_entry_data_list_s *)calloc(
+        new_size, sizeof(MMDB_entry_data_list_s));
     if (!pool->blocks[new_index]) {
         return NULL;
     }
