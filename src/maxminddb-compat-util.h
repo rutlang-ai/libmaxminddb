@@ -138,15 +138,15 @@ static size_t mmdb_strnlen(const char *s, size_t maxlen) {
  * SUCH DAMAGE.
  */
 #if defined(MAXMINDDB_USE_SAFECPP)
-#include <safecpp/cstring_view.h>
-#include <safecpp/non_null.h>
+    #include <safecpp/cstring_view.h>
+    #include <safecpp/non_null.h>
 #else
-#ifndef SAFECPP_NUL_TERMINATED
-#define SAFECPP_NUL_TERMINATED
-#endif
-#ifndef SAFECPP_NONNULL
-#define SAFECPP_NONNULL
-#endif
+    #ifndef SAFECPP_NUL_TERMINATED
+        #define SAFECPP_NUL_TERMINATED
+    #endif
+    #ifndef SAFECPP_NONNULL
+        #define SAFECPP_NONNULL
+    #endif
 #endif
 
 static char *mmdb_strdup(const char *str SAFECPP_NUL_TERMINATED) {

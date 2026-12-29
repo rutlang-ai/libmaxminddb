@@ -10,7 +10,7 @@
 #include <stdlib.h>
 
 #if defined(MAXMINDDB_USE_SAFECPP)
-#include <safecpp/checked_arithmetic.h>
+    #include <safecpp/checked_arithmetic.h>
 #endif
 
 // Allocate an MMDB_data_pool_s. It initially has space for up to size
@@ -35,8 +35,9 @@ MMDB_data_pool_s *data_pool_new(size_t const size, size_t const max_size) {
         return NULL;
     }
     pool->size = initial_size;
-    MMDB_entry_data_list_s *const first_block = (MMDB_entry_data_list_s *)calloc(
-        pool->size, sizeof(MMDB_entry_data_list_s));
+    MMDB_entry_data_list_s *const first_block =
+        (MMDB_entry_data_list_s *)calloc(pool->size,
+                                         sizeof(MMDB_entry_data_list_s));
     if (!first_block) {
         data_pool_destroy(pool);
         return NULL;
