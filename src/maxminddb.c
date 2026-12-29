@@ -10,11 +10,11 @@
 #include "maxminddb.h"
 
 #if defined(MAXMINDDB_USE_SAFECPP)
-#include <safecpp/checked_arithmetic.h>
+    #include <safecpp/checked_arithmetic.h>
 #endif
 
 #if defined(__cplusplus) && !defined(restrict)
-#define restrict __restrict__
+    #define restrict __restrict__
 #endif
 #include <errno.h>
 #include <fcntl.h>
@@ -226,10 +226,10 @@ static uint32_t get_right_28_bit_record(const uint8_t *record);
 static uint32_t data_section_offset_for_record(const MMDB_s *const mmdb,
                                                uint64_t record);
 static size_t path_length(va_list va_path);
-static int lookup_path_in_array(const char *path_elem,
+static int lookup_path_in_array(const char *path_elem SAFECPP_NUL_TERMINATED,
                                 const MMDB_s *const mmdb,
                                 MMDB_entry_data_s *entry_data);
-static int lookup_path_in_map(const char *path_elem,
+static int lookup_path_in_map(const char *path_elem SAFECPP_NUL_TERMINATED,
                               const MMDB_s *const mmdb,
                               MMDB_entry_data_s *entry_data);
 static int skip_map_or_array(const MMDB_s *const mmdb,
@@ -268,7 +268,8 @@ static MMDB_entry_data_list_s *
 dump_entry_data_list(FILE *stream,
                      MMDB_entry_data_list_s *entry_data_list,
                      int indent,
-                     int *status);
+                     int *status,
+                     int depth);
 static void print_indentation(FILE *stream, int i);
 static char *bytes_to_hex(uint8_t const *bytes, uint32_t size);
 
@@ -296,6 +297,26 @@ static char *bytes_to_hex(uint8_t const *bytes, uint32_t size);
         }                                                                      \
     } while (0)
 
+static inline int mmdb_get_errno(void) {
+#if defined(__GLIBC__)
+    int *ep = __errno_location();
+    return ep ? *ep : 0;
+#else
+    return errno;
+#endif
+}
+
+static inline void mmdb_set_errno(int err) {
+#if defined(__GLIBC__)
+    int *ep = __errno_location();
+    if (ep) {
+        *ep = err;
+    }
+#else
+    errno = err;
+#endif
+}
+
 #define FREE_AND_SET_NULL(p)                                                   \
     {                                                                          \
         free((void *)(p));                                                     \
@@ -303,6 +324,9 @@ static char *bytes_to_hex(uint8_t const *bytes, uint32_t size);
     }
 
 int MMDB_open(const char *const filename, uint32_t flags, MMDB_s *const mmdb) {
+    if (NULL == mmdb) {
+        return MMDB_INVALID_METADATA_ERROR;
+    }
     int status = MMDB_SUCCESS;
 
     mmdb->file_content = NULL;
@@ -317,6 +341,10 @@ int MMDB_open(const char *const filename, uint32_t flags, MMDB_s *const mmdb) {
     ssize_t search_tree_size = 0;
     ssize_t data_section_size = 0;
 
+    if (NULL == filename) {
+        status = MMDB_FILE_OPEN_ERROR;
+        goto cleanup;
+    }
     mmdb->filename = mmdb_strdup(filename);
     if (NULL == mmdb->filename) {
         status = MMDB_OUT_OF_MEMORY_ERROR;
@@ -409,9 +437,9 @@ int MMDB_open(const char *const filename, uint32_t flags, MMDB_s *const mmdb) {
 
 cleanup:
     if (MMDB_SUCCESS != status) {
-        int saved_errno = errno;
+        int saved_errno = mmdb_get_errno();
         free_mmdb_struct(mmdb);
-        errno = saved_errno;
+        mmdb_set_errno(saved_errno);
     }
     return status;
 }
@@ -499,6 +527,9 @@ cleanup:;
 #else // _WIN32
 
 static int map_file(MMDB_s *const mmdb) {
+    if (NULL == mmdb || NULL == mmdb->filename) {
+        return MMDB_FILE_OPEN_ERROR;
+    }
     int status = MMDB_SUCCESS;
 
     int o_flags = O_RDONLY;
@@ -535,7 +566,7 @@ static int map_file(MMDB_s *const mmdb) {
     file_content =
         (uint8_t *)mmap(NULL, (size_t)size, PROT_READ, MAP_SHARED, fd, 0);
     if (MAP_FAILED == file_content) {
-        if (ENOMEM == errno) {
+        if (ENOMEM == mmdb_get_errno()) {
             status = MMDB_OUT_OF_MEMORY_ERROR;
         } else {
             status = MMDB_IO_ERROR;
@@ -547,11 +578,11 @@ static int map_file(MMDB_s *const mmdb) {
     mmdb->file_content = file_content;
 
 cleanup:;
-    int saved_errno = errno;
+    int saved_errno = mmdb_get_errno();
     if (fd >= 0) {
         close(fd);
     }
-    errno = saved_errno;
+    mmdb_set_errno(saved_errno);
 
     return status;
 }
@@ -592,12 +623,17 @@ static const uint8_t *find_metadata(const uint8_t *file_content,
         return NULL;
     }
 
-    *metadata_size = (uint32_t)max_size;
+    if (metadata_size) {
+        *metadata_size = (uint32_t)max_size;
+    }
 
     return search_area;
 }
 
 static int read_metadata(MMDB_s *mmdb) {
+    if (NULL == mmdb) {
+        return MMDB_INVALID_METADATA_ERROR;
+    }
     /* We need to create a fake MMDB_s struct in order to decode values from
        the metadata. The metadata is basically just like the data section, so we
        want to use the same functions we use for the data section to get
@@ -706,6 +742,10 @@ static int read_metadata(MMDB_s *mmdb) {
 }
 
 static MMDB_s make_fake_metadata_db(const MMDB_s *const mmdb) {
+    if (NULL == mmdb) {
+        MMDB_s empty = {};
+        return empty;
+    }
     MMDB_s fake_metadata_db = {.data_section = mmdb->metadata_section,
                                .data_section_size =
                                    mmdb->metadata_section_size};
@@ -715,7 +755,10 @@ static MMDB_s make_fake_metadata_db(const MMDB_s *const mmdb) {
 
 static int
 value_for_key_as_uint16(MMDB_entry_s *start, char *key, uint16_t *value) {
-    MMDB_entry_data_s entry_data;
+    if (NULL == value) {
+        return MMDB_INVALID_METADATA_ERROR;
+    }
+    MMDB_entry_data_s entry_data = {};
     const char *path[] = {key, NULL};
     int status = MMDB_aget_value(start, &entry_data, path);
     if (MMDB_SUCCESS != status) {
@@ -733,7 +776,10 @@ value_for_key_as_uint16(MMDB_entry_s *start, char *key, uint16_t *value) {
 
 static int
 value_for_key_as_uint32(MMDB_entry_s *start, char *key, uint32_t *value) {
-    MMDB_entry_data_s entry_data;
+    if (NULL == value) {
+        return MMDB_INVALID_METADATA_ERROR;
+    }
+    MMDB_entry_data_s entry_data = {};
     const char *path[] = {key, NULL};
     int status = MMDB_aget_value(start, &entry_data, path);
     if (MMDB_SUCCESS != status) {
@@ -751,7 +797,10 @@ value_for_key_as_uint32(MMDB_entry_s *start, char *key, uint32_t *value) {
 
 static int
 value_for_key_as_uint64(MMDB_entry_s *start, char *key, uint64_t *value) {
-    MMDB_entry_data_s entry_data;
+    if (NULL == value) {
+        return MMDB_INVALID_METADATA_ERROR;
+    }
+    MMDB_entry_data_s entry_data = {};
     const char *path[] = {key, NULL};
     int status = MMDB_aget_value(start, &entry_data, path);
     if (MMDB_SUCCESS != status) {
@@ -769,7 +818,10 @@ value_for_key_as_uint64(MMDB_entry_s *start, char *key, uint64_t *value) {
 
 static int
 value_for_key_as_string(MMDB_entry_s *start, char *key, char const **value) {
-    MMDB_entry_data_s entry_data;
+    if (NULL == value) {
+        return MMDB_INVALID_METADATA_ERROR;
+    }
+    MMDB_entry_data_s entry_data = {};
     const char *path[] = {key, NULL};
     int status = MMDB_aget_value(start, &entry_data, path);
     if (MMDB_SUCCESS != status) {
@@ -791,7 +843,10 @@ value_for_key_as_string(MMDB_entry_s *start, char *key, char const **value) {
 static int populate_languages_metadata(MMDB_s *mmdb,
                                        MMDB_s *metadata_db,
                                        MMDB_entry_s *metadata_start) {
-    MMDB_entry_data_s entry_data;
+    if (NULL == mmdb) {
+        return MMDB_INVALID_METADATA_ERROR;
+    }
+    MMDB_entry_data_s entry_data = {};
 
     const char *path[] = {"languages", NULL};
     int status = MMDB_aget_value(metadata_start, &entry_data, path);
@@ -805,10 +860,10 @@ static int populate_languages_metadata(MMDB_s *mmdb,
     MMDB_entry_s array_start = {.mmdb = metadata_db,
                                 .offset = entry_data.offset};
 
-    MMDB_entry_data_list_s *member;
+    MMDB_entry_data_list_s *member = NULL;
     status = MMDB_get_entry_data_list(&array_start, &member);
-    if (MMDB_SUCCESS != status) {
-        return status;
+    if (MMDB_SUCCESS != status || !member) {
+        return MMDB_SUCCESS != status ? status : MMDB_INVALID_METADATA_ERROR;
     }
 
     MMDB_entry_data_list_s *first_member = member;
@@ -818,24 +873,28 @@ static int populate_languages_metadata(MMDB_s *mmdb,
         array_size, SIZE_MAX / sizeof(char *), MMDB_INVALID_METADATA_ERROR);
 
     mmdb->metadata.languages.count = 0;
-    mmdb->metadata.languages.names =
-        (const char **)calloc(array_size, sizeof(char *));
-    if (NULL == mmdb->metadata.languages.names) {
+    const char **names = (const char **)calloc(array_size, sizeof(char *));
+    if (!names) {
         MMDB_free_entry_data_list(first_member);
         return MMDB_OUT_OF_MEMORY_ERROR;
     }
+    mmdb->metadata.languages.names = names;
 
     for (uint32_t i = 0; i < array_size; i++) {
+        if (!member) {
+            MMDB_free_entry_data_list(first_member);
+            return MMDB_INVALID_METADATA_ERROR;
+        }
         member = member->next;
-        if (MMDB_DATA_TYPE_UTF8_STRING != member->entry_data.type) {
+        if (!member || MMDB_DATA_TYPE_UTF8_STRING != member->entry_data.type) {
             MMDB_free_entry_data_list(first_member);
             return MMDB_INVALID_METADATA_ERROR;
         }
 
-        mmdb->metadata.languages.names[i] = mmdb_strndup(
-            member->entry_data.utf8_string, member->entry_data.data_size);
+        names[i] = mmdb_strndup(member->entry_data.utf8_string,
+                                member->entry_data.data_size);
 
-        if (NULL == mmdb->metadata.languages.names[i]) {
+        if (NULL == names[i]) {
             MMDB_free_entry_data_list(first_member);
             return MMDB_OUT_OF_MEMORY_ERROR;
         }
@@ -852,7 +911,10 @@ static int populate_languages_metadata(MMDB_s *mmdb,
 static int populate_description_metadata(MMDB_s *mmdb,
                                          MMDB_s *metadata_db,
                                          MMDB_entry_s *metadata_start) {
-    MMDB_entry_data_s entry_data;
+    if (NULL == mmdb) {
+        return MMDB_INVALID_METADATA_ERROR;
+    }
+    MMDB_entry_data_s entry_data = {};
 
     const char *path[] = {"description", NULL};
     int status = MMDB_aget_value(metadata_start, &entry_data, path);
@@ -867,20 +929,21 @@ static int populate_description_metadata(MMDB_s *mmdb,
 
     MMDB_entry_s map_start = {.mmdb = metadata_db, .offset = entry_data.offset};
 
-    MMDB_entry_data_list_s *member;
+    MMDB_entry_data_list_s *member = NULL;
     status = MMDB_get_entry_data_list(&map_start, &member);
-    if (MMDB_SUCCESS != status) {
+    if (MMDB_SUCCESS != status || NULL == member) {
         DEBUG_MSGF(
             "MMDB_get_entry_data_list failed while populating description."
             " status = %d (%s)",
             status,
             MMDB_strerror(status));
-        return status;
+        return MMDB_SUCCESS != status ? status : MMDB_INVALID_METADATA_ERROR;
     }
 
     MMDB_entry_data_list_s *first_member = member;
 
     uint32_t map_size = member->entry_data.data_size;
+    MMDB_description_s **descriptions = NULL;
     mmdb->metadata.description.count = 0;
     if (0 == map_size) {
         mmdb->metadata.description.descriptions = NULL;
@@ -890,53 +953,70 @@ static int populate_description_metadata(MMDB_s *mmdb,
                               SIZE_MAX / sizeof(MMDB_description_s *),
                               MMDB_INVALID_METADATA_ERROR);
 
-    mmdb->metadata.description.descriptions =
+    descriptions =
         (MMDB_description_s **)calloc(map_size, sizeof(MMDB_description_s *));
-    if (NULL == mmdb->metadata.description.descriptions) {
+    if (NULL == descriptions) {
         status = MMDB_OUT_OF_MEMORY_ERROR;
         goto cleanup;
     }
+    mmdb->metadata.description.descriptions = descriptions;
 
     for (uint32_t i = 0; i < map_size; i++) {
-        mmdb->metadata.description.descriptions[i] =
+        MMDB_description_s *raw_desc =
             (MMDB_description_s *)calloc(1, sizeof(MMDB_description_s));
-        if (NULL == mmdb->metadata.description.descriptions[i]) {
-            status = MMDB_OUT_OF_MEMORY_ERROR;
-            goto cleanup;
+        if (!raw_desc) {
+            MMDB_free_entry_data_list(first_member);
+            return MMDB_OUT_OF_MEMORY_ERROR;
         }
+#if defined(MAXMINDDB_USE_SAFECPP)
+        auto desc =
+            safecpp::non_null<MMDB_description_s *>::assume_non_null(raw_desc);
+        descriptions[i] = desc.get();
+#else
+        MMDB_description_s *desc = raw_desc;
+        descriptions[i] = desc;
+#endif
 
         mmdb->metadata.description.count = i + 1;
-        mmdb->metadata.description.descriptions[i]->language = NULL;
-        mmdb->metadata.description.descriptions[i]->description = NULL;
+        desc->language = NULL;
+        desc->description = NULL;
 
+        if (!member) {
+            MMDB_free_entry_data_list(first_member);
+            return MMDB_INVALID_METADATA_ERROR;
+        }
         member = member->next;
 
-        if (MMDB_DATA_TYPE_UTF8_STRING != member->entry_data.type) {
-            status = MMDB_INVALID_METADATA_ERROR;
-            goto cleanup;
+        if (!member || MMDB_DATA_TYPE_UTF8_STRING != member->entry_data.type) {
+            MMDB_free_entry_data_list(first_member);
+            return MMDB_INVALID_METADATA_ERROR;
         }
 
-        mmdb->metadata.description.descriptions[i]->language = mmdb_strndup(
-            member->entry_data.utf8_string, member->entry_data.data_size);
+        desc->language = mmdb_strndup(member->entry_data.utf8_string,
+                                      member->entry_data.data_size);
 
-        if (NULL == mmdb->metadata.description.descriptions[i]->language) {
-            status = MMDB_OUT_OF_MEMORY_ERROR;
-            goto cleanup;
+        if (!desc->language) {
+            MMDB_free_entry_data_list(first_member);
+            return MMDB_OUT_OF_MEMORY_ERROR;
         }
 
+        if (!member) {
+            MMDB_free_entry_data_list(first_member);
+            return MMDB_INVALID_METADATA_ERROR;
+        }
         member = member->next;
 
-        if (MMDB_DATA_TYPE_UTF8_STRING != member->entry_data.type) {
-            status = MMDB_INVALID_METADATA_ERROR;
-            goto cleanup;
+        if (!member || MMDB_DATA_TYPE_UTF8_STRING != member->entry_data.type) {
+            MMDB_free_entry_data_list(first_member);
+            return MMDB_INVALID_METADATA_ERROR;
         }
 
-        mmdb->metadata.description.descriptions[i]->description = mmdb_strndup(
-            member->entry_data.utf8_string, member->entry_data.data_size);
+        desc->description = mmdb_strndup(member->entry_data.utf8_string,
+                                         member->entry_data.data_size);
 
-        if (NULL == mmdb->metadata.description.descriptions[i]->description) {
-            status = MMDB_OUT_OF_MEMORY_ERROR;
-            goto cleanup;
+        if (!desc->description) {
+            MMDB_free_entry_data_list(first_member);
+            return MMDB_OUT_OF_MEMORY_ERROR;
         }
     }
 
@@ -954,10 +1034,14 @@ MMDB_lookup_result_s MMDB_lookup_string(const MMDB_s *const mmdb,
                                    .netmask = 0,
                                    .entry = {.mmdb = mmdb, .offset = 0}};
 
+    if (NULL == gai_error || NULL == mmdb_error) {
+        return result;
+    }
+
     struct addrinfo *addresses = NULL;
     *gai_error = resolve_any_address(ipstr, &addresses);
 
-    if (!*gai_error) {
+    if (!*gai_error && NULL != addresses) {
         result = MMDB_lookup_sockaddr(mmdb, addresses->ai_addr, mmdb_error);
     } else {
         /* No MMDB error occurred; the GAI failure is reported via
@@ -994,6 +1078,14 @@ MMDB_lookup_result_s MMDB_lookup_sockaddr(const MMDB_s *const mmdb,
     MMDB_lookup_result_s result = {.found_entry = false,
                                    .netmask = 0,
                                    .entry = {.mmdb = mmdb, .offset = 0}};
+
+    if (NULL == mmdb_error) {
+        return result;
+    }
+    if (NULL == mmdb || NULL == sockaddr) {
+        *mmdb_error = MMDB_INVALID_NETWORK_ADDRESS_ERROR;
+        return result;
+    }
 
     uint8_t mapped_address[16];
     uint8_t const *address;
@@ -1037,8 +1129,13 @@ static int find_address_in_search_tree(const MMDB_s *const mmdb,
                                        uint8_t const *address,
                                        sa_family_t address_family,
                                        MMDB_lookup_result_s *result) {
+    if (NULL == mmdb || NULL == address || NULL == result) {
+        return MMDB_INVALID_NETWORK_ADDRESS_ERROR;
+    }
     record_info_s record_info = record_info_for_database(mmdb);
-    if (record_info.right_record_offset == 0) {
+    if (record_info.right_record_offset == 0 ||
+        NULL == record_info.left_record_getter ||
+        NULL == record_info.right_record_getter) {
         return MMDB_UNKNOWN_DATABASE_FORMAT_ERROR;
     }
 
@@ -1051,6 +1148,9 @@ static int find_address_in_search_tree(const MMDB_s *const mmdb,
 
     uint32_t node_count = mmdb->metadata.node_count;
     const uint8_t *search_tree = mmdb->file_content;
+    if (NULL == search_tree) {
+        return MMDB_CORRUPT_SEARCH_TREE_ERROR;
+    }
     const uint8_t *record_pointer;
     for (; current_bit < mmdb->depth && value < node_count; current_bit++) {
         uint8_t bit =
@@ -1088,6 +1188,10 @@ static int find_address_in_search_tree(const MMDB_s *const mmdb,
 }
 
 static record_info_s record_info_for_database(const MMDB_s *const mmdb) {
+    if (NULL == mmdb) {
+        record_info_s empty = {};
+        return empty;
+    }
     record_info_s record_info = {.record_length = mmdb->full_record_byte_size,
                                  .right_record_offset = 0};
 
@@ -1112,6 +1216,9 @@ static record_info_s record_info_for_database(const MMDB_s *const mmdb) {
 }
 
 static int find_ipv4_start_node(MMDB_s *const mmdb) {
+    if (NULL == mmdb) {
+        return MMDB_INVALID_METADATA_ERROR;
+    }
     /* In a pathological case of a database with a single node search tree,
      * this check will be true even after we've found the IPv4 start node, but
      * that doesn't seem worth trying to fix. */
@@ -1120,11 +1227,15 @@ static int find_ipv4_start_node(MMDB_s *const mmdb) {
     }
 
     record_info_s record_info = record_info_for_database(mmdb);
-    if (record_info.right_record_offset == 0) {
+    if (record_info.right_record_offset == 0 ||
+        NULL == record_info.left_record_getter) {
         return MMDB_UNKNOWN_DATABASE_FORMAT_ERROR;
     }
 
     const uint8_t *search_tree = mmdb->file_content;
+    if (NULL == search_tree) {
+        return MMDB_CORRUPT_SEARCH_TREE_ERROR;
+    }
     uint32_t node_value = 0;
     const uint8_t *record_pointer;
     uint16_t netmask;
@@ -1146,6 +1257,9 @@ static int find_ipv4_start_node(MMDB_s *const mmdb) {
 }
 
 static uint8_t record_type(const MMDB_s *const mmdb, uint64_t record) {
+    if (NULL == mmdb) {
+        return MMDB_RECORD_TYPE_INVALID;
+    }
     uint32_t node_count = mmdb->metadata.node_count;
 
     /* Ideally we'd check to make sure that a record never points to a
@@ -1180,6 +1294,9 @@ static uint8_t record_type(const MMDB_s *const mmdb, uint64_t record) {
 }
 
 static uint32_t get_left_28_bit_record(const uint8_t *record) {
+    if (NULL == record) {
+        return 0;
+    }
     return record[0] * 65536 + record[1] * 256 + record[2] +
            (uint32_t)((record[3] & 0xf0) << 20);
 }
@@ -1192,8 +1309,13 @@ static uint32_t get_right_28_bit_record(const uint8_t *record) {
 int MMDB_read_node(const MMDB_s *const mmdb,
                    uint32_t node_number,
                    MMDB_search_node_s *const node) {
+    if (NULL == mmdb || NULL == node) {
+        return MMDB_INVALID_NODE_NUMBER_ERROR;
+    }
     record_info_s record_info = record_info_for_database(mmdb);
-    if (record_info.right_record_offset == 0) {
+    if (record_info.right_record_offset == 0 ||
+        NULL == record_info.left_record_getter ||
+        NULL == record_info.right_record_getter) {
         return MMDB_UNKNOWN_DATABASE_FORMAT_ERROR;
     }
 
@@ -1202,6 +1324,9 @@ int MMDB_read_node(const MMDB_s *const mmdb,
     }
 
     const uint8_t *search_tree = mmdb->file_content;
+    if (NULL == search_tree) {
+        return MMDB_CORRUPT_SEARCH_TREE_ERROR;
+    }
     const uint8_t *record_pointer =
         &search_tree[(uint64_t)node_number * record_info.record_length];
     if (record_pointer + record_info.record_length > mmdb->data_section) {
@@ -1236,6 +1361,9 @@ int MMDB_read_node(const MMDB_s *const mmdb,
 
 static uint32_t data_section_offset_for_record(const MMDB_s *const mmdb,
                                                uint64_t record) {
+    if (NULL == mmdb) {
+        return 0;
+    }
     return (uint32_t)record - mmdb->metadata.node_count -
            MMDB_DATA_SECTION_SEPARATOR;
 }
@@ -1261,8 +1389,7 @@ int MMDB_vget_value(MMDB_entry_s *const start,
         return MMDB_INVALID_METADATA_ERROR;
     }
 
-    const char **path =
-        (const char **)calloc(length + 1, sizeof(const char *));
+    const char **path = (const char **)calloc(length + 1, sizeof(const char *));
     if (NULL == path) {
         return MMDB_OUT_OF_MEMORY_ERROR;
     }
@@ -1297,6 +1424,9 @@ static size_t path_length(va_list va_path) {
 int MMDB_aget_value(MMDB_entry_s *const start,
                     MMDB_entry_data_s *const entry_data,
                     const char *const *const path) {
+    if (NULL == start || NULL == entry_data || NULL == path) {
+        return MMDB_INVALID_LOOKUP_PATH_ERROR;
+    }
     const MMDB_s *const mmdb = start->mmdb;
     uint32_t offset = start->offset;
 
@@ -1350,20 +1480,23 @@ int MMDB_aget_value(MMDB_entry_s *const start,
     return MMDB_SUCCESS;
 }
 
-static int lookup_path_in_array(const char *path_elem,
+static int lookup_path_in_array(const char *path_elem SAFECPP_NUL_TERMINATED,
                                 const MMDB_s *const mmdb,
                                 MMDB_entry_data_s *entry_data) {
-    uint32_t size = entry_data->data_size;
-    char *first_invalid;
-
-    int saved_errno = errno;
-    errno = 0;
-    long array_index = strtol(path_elem, &first_invalid, 10);
-    if (ERANGE == errno) {
-        errno = saved_errno;
+    if (NULL == path_elem || NULL == entry_data) {
         return MMDB_INVALID_LOOKUP_PATH_ERROR;
     }
-    errno = saved_errno;
+    uint32_t size = entry_data->data_size;
+    char *first_invalid = NULL;
+
+    int saved_errno = mmdb_get_errno();
+    mmdb_set_errno(0);
+    long array_index = strtol(path_elem, &first_invalid, 10);
+    if (ERANGE == mmdb_get_errno()) {
+        mmdb_set_errno(saved_errno);
+        return MMDB_INVALID_LOOKUP_PATH_ERROR;
+    }
+    mmdb_set_errno(saved_errno);
 
     if (array_index < 0) {
         array_index += size;
@@ -1373,7 +1506,8 @@ static int lookup_path_in_array(const char *path_elem,
         }
     }
 
-    if (*first_invalid || (unsigned long)array_index >= size) {
+    if ((first_invalid && *first_invalid) ||
+        (unsigned long)array_index >= size) {
         return MMDB_LOOKUP_PATH_DOES_NOT_MATCH_DATA_ERROR;
     }
 
@@ -1387,22 +1521,25 @@ static int lookup_path_in_array(const char *path_elem,
         }
     }
 
-    MMDB_entry_data_s value;
+    MMDB_entry_data_s value = {};
     CHECKED_DECODE_ONE_FOLLOW(mmdb, entry_data->offset_to_next, &value);
     memcpy(entry_data, &value, sizeof(MMDB_entry_data_s));
 
     return MMDB_SUCCESS;
 }
 
-static int lookup_path_in_map(const char *path_elem,
+static int lookup_path_in_map(const char *path_elem SAFECPP_NUL_TERMINATED,
                               const MMDB_s *const mmdb,
                               MMDB_entry_data_s *entry_data) {
+    if (NULL == path_elem || NULL == entry_data) {
+        return MMDB_INVALID_LOOKUP_PATH_ERROR;
+    }
     uint32_t size = entry_data->data_size;
     uint32_t offset = entry_data->offset_to_next;
     size_t path_elem_len = strlen(path_elem);
 
     while (size-- > 0) {
-        MMDB_entry_data_s key, value;
+        MMDB_entry_data_s key = {}, value = {};
         CHECKED_DECODE_ONE_FOLLOW(mmdb, offset, &key);
 
         uint32_t offset_to_value = key.offset_to_next;
@@ -1412,7 +1549,9 @@ static int lookup_path_in_map(const char *path_elem,
         }
 
         if (key.data_size == path_elem_len &&
-            !memcmp(path_elem, key.utf8_string, path_elem_len)) {
+            (path_elem_len == 0 ||
+             (key.utf8_string &&
+              !memcmp(path_elem, key.utf8_string, path_elem_len)))) {
 
             DEBUG_MSG("found key matching path elem");
 
@@ -1438,6 +1577,9 @@ static int lookup_path_in_map(const char *path_elem,
 static int skip_map_or_array(const MMDB_s *const mmdb,
                              MMDB_entry_data_s *entry_data,
                              int depth) {
+    if (NULL == entry_data) {
+        return MMDB_INVALID_DATA_ERROR;
+    }
     if (depth >= MAXIMUM_DATA_STRUCTURE_DEPTH) {
         DEBUG_MSG("reached the maximum data structure depth");
         return MMDB_DECODER_LIMIT_ERROR;
@@ -1473,6 +1615,9 @@ static int skip_map_or_array(const MMDB_s *const mmdb,
 static int decode_one_follow(const MMDB_s *const mmdb,
                              uint32_t offset,
                              MMDB_entry_data_s *entry_data) {
+    if (NULL == entry_data) {
+        return MMDB_INVALID_DATA_ERROR;
+    }
     CHECKED_DECODE_ONE(mmdb, offset, entry_data);
     if (entry_data->type == MMDB_DATA_TYPE_POINTER) {
         uint32_t next = entry_data->offset_to_next;
@@ -1501,6 +1646,9 @@ static int decode_one_follow(const MMDB_s *const mmdb,
 
 #if !MMDB_UINT128_IS_BYTE_ARRAY
 static mmdb_uint128_t get_uint128(const uint8_t *p, int length) {
+    if (NULL == p) {
+        return 0;
+    }
     mmdb_uint128_t value = 0;
     while (length-- > 0) {
         value <<= 8;
@@ -1513,9 +1661,12 @@ static mmdb_uint128_t get_uint128(const uint8_t *p, int length) {
 static int decode_one(const MMDB_s *const mmdb,
                       uint32_t offset,
                       MMDB_entry_data_s *entry_data) {
+    if (NULL == mmdb || NULL == entry_data) {
+        return MMDB_INVALID_DATA_ERROR;
+    }
     const uint8_t *mem = mmdb->data_section;
 
-    if (mmdb->data_section_size == 0) {
+    if (NULL == mem || mmdb->data_section_size == 0) {
         // decode_one is also called with a fake mmdb whose data_section
         // points at the metadata; either way an empty section is invalid.
         DEBUG_MSG("decode_one called with an empty section");
@@ -1737,6 +1888,9 @@ static int get_ext_type(int raw_ext_type) { return 7 + raw_ext_type; }
 
 static uint32_t
 get_ptr_from(uint8_t ctrl, uint8_t const *const ptr, int ptr_size) {
+    if (NULL == ptr) {
+        return 0;
+    }
     uint32_t new_offset;
     switch (ptr_size) {
         case 1:
@@ -1769,7 +1923,13 @@ int MMDB_get_metadata_as_entry_data_list(
 
 int MMDB_get_entry_data_list(MMDB_entry_s *start,
                              MMDB_entry_data_list_s **const entry_data_list) {
+    if (NULL == entry_data_list) {
+        return MMDB_INVALID_DATA_ERROR;
+    }
     *entry_data_list = NULL;
+    if (NULL == start) {
+        return MMDB_INVALID_DATA_ERROR;
+    }
 
     size_t const maximum_values = (size_t)(MAXIMUM_DATA_STRUCTURE_VALUES);
     MMDB_data_pool_s *const pool =
@@ -1806,14 +1966,18 @@ static int
 alloc_entry_data_list(MMDB_data_pool_s *const pool,
                       decode_state_s *const decode_state,
                       MMDB_entry_data_list_s **const entry_data_list) {
+    if (NULL == decode_state || NULL == entry_data_list) {
+        return MMDB_INVALID_DATA_ERROR;
+    }
     size_t const maximum_values = (size_t)(MAXIMUM_DATA_STRUCTURE_VALUES);
     if (decode_state->values >= maximum_values) {
         DEBUG_MSG("reached the maximum number of data structure values");
         return MMDB_DECODER_LIMIT_ERROR;
     }
 
-    *entry_data_list = data_pool_alloc(pool);
-    if (!*entry_data_list) {
+    MMDB_entry_data_list_s *node = data_pool_alloc(pool);
+    *entry_data_list = node;
+    if (!node) {
         return MMDB_OUT_OF_MEMORY_ERROR;
     }
     decode_state->values++;
@@ -1826,30 +1990,43 @@ static int get_entry_data_list(const MMDB_s *const mmdb,
                                MMDB_data_pool_s *const pool,
                                decode_state_s *const decode_state,
                                int depth) {
+    if (!mmdb) {
+        return MMDB_INVALID_DATA_ERROR;
+    }
+    if (!entry_data_list) {
+        return MMDB_INVALID_DATA_ERROR;
+    }
+    if (!decode_state) {
+        return MMDB_INVALID_DATA_ERROR;
+    }
+#if defined(MAXMINDDB_USE_SAFECPP)
+    auto edl = safecpp::non_null<MMDB_entry_data_list_s *>::assume_non_null(
+        entry_data_list);
+#else
+    MMDB_entry_data_list_s *const edl = entry_data_list;
+#endif
     if (depth >= MAXIMUM_DATA_STRUCTURE_DEPTH) {
         DEBUG_MSG("reached the maximum data structure depth");
         return MMDB_DECODER_LIMIT_ERROR;
     }
     depth++;
-    CHECKED_DECODE_ONE(mmdb, offset, &entry_data_list->entry_data);
+    CHECKED_DECODE_ONE(mmdb, offset, &edl->entry_data);
 
-    switch (entry_data_list->entry_data.type) {
+    switch (edl->entry_data.type) {
         case MMDB_DATA_TYPE_POINTER: {
-            uint32_t next_offset = entry_data_list->entry_data.offset_to_next;
+            uint32_t next_offset = edl->entry_data.offset_to_next;
             uint32_t last_offset;
-            CHECKED_DECODE_ONE(mmdb,
-                               last_offset =
-                                   entry_data_list->entry_data.pointer,
-                               &entry_data_list->entry_data);
+            CHECKED_DECODE_ONE(
+                mmdb, last_offset = edl->entry_data.pointer, &edl->entry_data);
 
             /* Pointers to pointers are illegal under the spec */
-            if (entry_data_list->entry_data.type == MMDB_DATA_TYPE_POINTER) {
+            if (edl->entry_data.type == MMDB_DATA_TYPE_POINTER) {
                 DEBUG_MSG("pointer points to another pointer");
                 return MMDB_INVALID_DATA_ERROR;
             }
 
-            if (entry_data_list->entry_data.type == MMDB_DATA_TYPE_ARRAY ||
-                entry_data_list->entry_data.type == MMDB_DATA_TYPE_MAP) {
+            if (edl->entry_data.type == MMDB_DATA_TYPE_ARRAY ||
+                edl->entry_data.type == MMDB_DATA_TYPE_MAP) {
 
                 int status = get_entry_data_list(mmdb,
                                                  last_offset,
@@ -1862,11 +2039,11 @@ static int get_entry_data_list(const MMDB_s *const mmdb,
                     return status;
                 }
             }
-            entry_data_list->entry_data.offset_to_next = next_offset;
+            edl->entry_data.offset_to_next = next_offset;
         } break;
         case MMDB_DATA_TYPE_ARRAY: {
-            uint32_t array_size = entry_data_list->entry_data.data_size;
-            uint32_t array_offset = entry_data_list->entry_data.offset_to_next;
+            uint32_t array_size = edl->entry_data.data_size;
+            uint32_t array_offset = edl->entry_data.offset_to_next;
             /* Each array element needs at least 1 byte. */
             if (array_offset > mmdb->data_section_size ||
                 array_size > mmdb->data_section_size - array_offset) {
@@ -1887,20 +2064,21 @@ static int get_entry_data_list(const MMDB_s *const mmdb,
                                              pool,
                                              decode_state,
                                              depth);
-                if (MMDB_SUCCESS != status) {
+                if (MMDB_SUCCESS != status || NULL == entry_data_list_to) {
                     DEBUG_MSG("get_entry_data_list on array element failed.");
-                    return status;
+                    return MMDB_SUCCESS != status ? status
+                                                  : MMDB_OUT_OF_MEMORY_ERROR;
                 }
 
                 array_offset = entry_data_list_to->entry_data.offset_to_next;
             }
-            entry_data_list->entry_data.offset_to_next = array_offset;
+            edl->entry_data.offset_to_next = array_offset;
 
         } break;
         case MMDB_DATA_TYPE_MAP: {
-            uint32_t size = entry_data_list->entry_data.data_size;
+            uint32_t size = edl->entry_data.data_size;
 
-            offset = entry_data_list->entry_data.offset_to_next;
+            offset = edl->entry_data.offset_to_next;
             /* Each map entry needs at least a key and a value (1 byte each). */
             if (offset > mmdb->data_section_size ||
                 size > (mmdb->data_section_size - offset) / 2) {
@@ -1917,9 +2095,10 @@ static int get_entry_data_list(const MMDB_s *const mmdb,
 
                 status = get_entry_data_list(
                     mmdb, offset, list_key, pool, decode_state, depth);
-                if (MMDB_SUCCESS != status) {
+                if (MMDB_SUCCESS != status || NULL == list_key) {
                     DEBUG_MSG("get_entry_data_list on map key failed.");
-                    return status;
+                    return MMDB_SUCCESS != status ? status
+                                                  : MMDB_OUT_OF_MEMORY_ERROR;
                 }
 
                 offset = list_key->entry_data.offset_to_next;
@@ -1932,13 +2111,14 @@ static int get_entry_data_list(const MMDB_s *const mmdb,
 
                 status = get_entry_data_list(
                     mmdb, offset, list_value, pool, decode_state, depth);
-                if (MMDB_SUCCESS != status) {
+                if (MMDB_SUCCESS != status || NULL == list_value) {
                     DEBUG_MSG("get_entry_data_list on map element failed.");
-                    return status;
+                    return MMDB_SUCCESS != status ? status
+                                                  : MMDB_OUT_OF_MEMORY_ERROR;
                 }
                 offset = list_value->entry_data.offset_to_next;
             }
-            entry_data_list->entry_data.offset_to_next = offset;
+            edl->entry_data.offset_to_next = offset;
         } break;
         default:
             break;
@@ -1952,10 +2132,10 @@ static int get_entry_data_list(const MMDB_s *const mmdb,
     // fan-out that references one large value many times is charged each time.
     // Check before adding so even an overridden maximum cannot make the
     // uint64 counter wrap.
-    if (entry_data_list->entry_data.type == MMDB_DATA_TYPE_UTF8_STRING ||
-        entry_data_list->entry_data.type == MMDB_DATA_TYPE_BYTES) {
+    if (edl->entry_data.type == MMDB_DATA_TYPE_UTF8_STRING ||
+        edl->entry_data.type == MMDB_DATA_TYPE_BYTES) {
         uint64_t const maximum_bytes = (uint64_t)(MAXIMUM_DATA_STRUCTURE_BYTES);
-        uint64_t const data_size = entry_data_list->entry_data.data_size;
+        uint64_t const data_size = edl->entry_data.data_size;
         if (data_size > maximum_bytes ||
             decode_state->bytes > maximum_bytes - data_size) {
             DEBUG_MSG("reached the maximum data structure bytes");
@@ -1998,8 +2178,11 @@ static inline uint64_t mmdb_bswap64(uint64_t x) {
 }
 
 static float get_ieee754_float(const uint8_t *restrict p) {
-    float f;
-    uint32_t i;
+    if (NULL == p) {
+        return 0.0f;
+    }
+    float f = 0.0f;
+    uint32_t i = 0;
 
     memcpy(&i, p, sizeof(uint32_t));
 
@@ -2013,8 +2196,11 @@ static float get_ieee754_float(const uint8_t *restrict p) {
 }
 
 static double get_ieee754_double(const uint8_t *restrict p) {
-    double d;
-    uint64_t i;
+    if (NULL == p) {
+        return 0.0;
+    }
+    double d = 0.0;
+    uint64_t i = 0;
 
     memcpy(&i, p, sizeof(uint64_t));
 
@@ -2028,16 +2214,30 @@ static double get_ieee754_double(const uint8_t *restrict p) {
 }
 
 static uint32_t get_uint32(const uint8_t *p) {
+    if (NULL == p) {
+        return 0;
+    }
     return p[0] * 16777216U + p[1] * 65536 + p[2] * 256 + p[3];
 }
 
 static uint32_t get_uint24(const uint8_t *p) {
+    if (NULL == p) {
+        return 0;
+    }
     return p[0] * 65536U + p[1] * 256 + p[2];
 }
 
-static uint32_t get_uint16(const uint8_t *p) { return p[0] * 256U + p[1]; }
+static uint32_t get_uint16(const uint8_t *p) {
+    if (NULL == p) {
+        return 0;
+    }
+    return p[0] * 256U + p[1];
+}
 
 static uint64_t get_uintX(const uint8_t *p, int length) {
+    if (NULL == p) {
+        return 0;
+    }
     uint64_t value = 0;
     while (length-- > 0) {
         value <<= 8;
@@ -2120,10 +2320,11 @@ static void free_mmdb_struct(MMDB_s *const mmdb) {
 }
 
 static void free_languages_metadata(MMDB_s *mmdb) {
-    if (!mmdb->metadata.languages.names) {
+    if (!mmdb || !mmdb->metadata.languages.names) {
         return;
     }
 
+    const char **names = mmdb->metadata.languages.names;
     for (size_t i = 0; i < mmdb->metadata.languages.count; i++) {
 #if defined(__clang__)
     // This is a const char * that we need to free, which isn't valid. However
@@ -2131,7 +2332,7 @@ static void free_languages_metadata(MMDB_s *mmdb) {
     #pragma clang diagnostic push
     #pragma clang diagnostic ignored "-Wcast-qual"
 #endif
-        FREE_AND_SET_NULL(mmdb->metadata.languages.names[i]);
+        FREE_AND_SET_NULL(names[i]);
 #if defined(__clang__)
     #pragma clang diagnostic pop
 #endif
@@ -2141,41 +2342,41 @@ static void free_languages_metadata(MMDB_s *mmdb) {
 }
 
 static void free_descriptions_metadata(MMDB_s *mmdb) {
-    if (!mmdb->metadata.description.count) {
+    if (!mmdb || !mmdb->metadata.description.count ||
+        !mmdb->metadata.description.descriptions) {
         return;
     }
 
+    MMDB_description_s **descriptions = mmdb->metadata.description.descriptions;
     for (size_t i = 0; i < mmdb->metadata.description.count; i++) {
-        if (NULL != mmdb->metadata.description.descriptions[i]) {
-            if (NULL != mmdb->metadata.description.descriptions[i]->language) {
+        MMDB_description_s *desc = descriptions[i];
+        if (NULL != desc) {
+            if (NULL != desc->language) {
 #if defined(__clang__)
     // This is a const char * that we need to free, which isn't valid. However
     // it would mean changing the public API to fix this.
     #pragma clang diagnostic push
     #pragma clang diagnostic ignored "-Wcast-qual"
 #endif
-                FREE_AND_SET_NULL(
-                    mmdb->metadata.description.descriptions[i]->language);
+                FREE_AND_SET_NULL(desc->language);
 #if defined(__clang__)
     #pragma clang diagnostic pop
 #endif
             }
 
-            if (NULL !=
-                mmdb->metadata.description.descriptions[i]->description) {
+            if (NULL != desc->description) {
 #if defined(__clang__)
     // This is a const char * that we need to free, which isn't valid. However
     // it would mean changing the public API to fix this.
     #pragma clang diagnostic push
     #pragma clang diagnostic ignored "-Wcast-qual"
 #endif
-                FREE_AND_SET_NULL(
-                    mmdb->metadata.description.descriptions[i]->description);
+                FREE_AND_SET_NULL(desc->description);
 #if defined(__clang__)
     #pragma clang diagnostic pop
 #endif
             }
-            FREE_AND_SET_NULL(mmdb->metadata.description.descriptions[i]);
+            FREE_AND_SET_NULL(descriptions[i]);
         }
     }
 
@@ -2188,8 +2389,8 @@ const char *MMDB_lib_version(void) { return PACKAGE_VERSION; }
 int MMDB_dump_entry_data_list(FILE *const stream,
                               MMDB_entry_data_list_s *const entry_data_list,
                               int indent) {
-    int status;
-    dump_entry_data_list(stream, entry_data_list, indent, &status);
+    int status = MMDB_SUCCESS;
+    dump_entry_data_list(stream, entry_data_list, indent, &status, 0);
     return status;
 }
 
@@ -2197,7 +2398,19 @@ static MMDB_entry_data_list_s *
 dump_entry_data_list(FILE *stream,
                      MMDB_entry_data_list_s *entry_data_list,
                      int indent,
-                     int *status) {
+                     int *status,
+                     int depth) {
+    if (!status) {
+        return NULL;
+    }
+    if (!stream || !entry_data_list) {
+        *status = MMDB_INVALID_DATA_ERROR;
+        return NULL;
+    }
+    if (depth >= MAXIMUM_DATA_STRUCTURE_DEPTH) {
+        *status = MMDB_DECODER_LIMIT_ERROR;
+        return NULL;
+    }
     switch (entry_data_list->entry_data.type) {
         case MMDB_DATA_TYPE_MAP: {
             uint32_t size = entry_data_list->entry_data.data_size;
@@ -2215,21 +2428,22 @@ dump_entry_data_list(FILE *stream,
                     *status = MMDB_INVALID_DATA_ERROR;
                     return NULL;
                 }
-                char *key =
-                    mmdb_strndup(entry_data_list->entry_data.utf8_string,
-                                 entry_data_list->entry_data.data_size);
-                if (NULL == key) {
-                    *status = MMDB_OUT_OF_MEMORY_ERROR;
+                const char *key = entry_data_list->entry_data.utf8_string;
+                uint32_t key_len = entry_data_list->entry_data.data_size;
+                if (NULL == key && key_len > 0) {
+                    *status = MMDB_INVALID_DATA_ERROR;
                     return NULL;
                 }
 
                 print_indentation(stream, indent);
-                fprintf(stream, "\"%s\": \n", key);
-                free(key);
+                int clamped_key_len =
+                    key_len > (uint32_t)INT_MAX ? INT_MAX : (int)key_len;
+                fprintf(
+                    stream, "\"%.*s\": \n", clamped_key_len, key ? key : "");
 
                 entry_data_list = entry_data_list->next;
                 entry_data_list = dump_entry_data_list(
-                    stream, entry_data_list, indent + 2, status);
+                    stream, entry_data_list, indent + 2, status, depth + 1);
 
                 if (MMDB_SUCCESS != *status) {
                     return NULL;
@@ -2251,7 +2465,7 @@ dump_entry_data_list(FILE *stream,
                  size && entry_data_list;
                  size--) {
                 entry_data_list = dump_entry_data_list(
-                    stream, entry_data_list, indent, status);
+                    stream, entry_data_list, indent, status, depth + 1);
                 if (MMDB_SUCCESS != *status) {
                     return NULL;
                 }
@@ -2262,21 +2476,25 @@ dump_entry_data_list(FILE *stream,
             fprintf(stream, "]\n");
         } break;
         case MMDB_DATA_TYPE_UTF8_STRING: {
-            char *string = mmdb_strndup(entry_data_list->entry_data.utf8_string,
-                                        entry_data_list->entry_data.data_size);
-            if (NULL == string) {
-                *status = MMDB_OUT_OF_MEMORY_ERROR;
+            const char *string = entry_data_list->entry_data.utf8_string;
+            uint32_t str_len = entry_data_list->entry_data.data_size;
+            if (NULL == string && str_len > 0) {
+                *status = MMDB_INVALID_DATA_ERROR;
                 return NULL;
             }
             print_indentation(stream, indent);
-            fprintf(stream, "\"%s\" <utf8_string>\n", string);
-            free(string);
+            int clamped_str_len =
+                str_len > (uint32_t)INT_MAX ? INT_MAX : (int)str_len;
+            fprintf(stream,
+                    "\"%.*s\" <utf8_string>\n",
+                    clamped_str_len,
+                    string ? string : "");
             entry_data_list = entry_data_list->next;
         } break;
         case MMDB_DATA_TYPE_BYTES: {
+            uint32_t bytes_size = entry_data_list->entry_data.data_size;
             char *hex_string =
-                bytes_to_hex(entry_data_list->entry_data.bytes,
-                             entry_data_list->entry_data.data_size);
+                bytes_to_hex(entry_data_list->entry_data.bytes, bytes_size);
 
             if (NULL == hex_string) {
                 *status = MMDB_OUT_OF_MEMORY_ERROR;
@@ -2284,7 +2502,13 @@ dump_entry_data_list(FILE *stream,
             }
 
             print_indentation(stream, indent);
-            fprintf(stream, "%s <bytes>\n", hex_string);
+            int clamped_hex_len = bytes_size > (uint32_t)(INT_MAX / 2)
+                                      ? INT_MAX
+                                      : (int)(bytes_size * 2);
+            fprintf(stream,
+                    "%.*s <bytes>\n",
+                    clamped_hex_len > 0 ? clamped_hex_len : 0,
+                    hex_string);
             free(hex_string);
 
             entry_data_list = entry_data_list->next;
@@ -2367,6 +2591,9 @@ dump_entry_data_list(FILE *stream,
 }
 
 static void print_indentation(FILE *stream, int i) {
+    if (NULL == stream) {
+        return;
+    }
     char buffer[1024];
     int size = i < 0 ? 0 : (i >= 1024 ? 1023 : i);
     memset(buffer, 32, (size_t)size);
@@ -2375,6 +2602,9 @@ static void print_indentation(FILE *stream, int i) {
 }
 
 static char *bytes_to_hex(uint8_t const *bytes, uint32_t size) {
+    if (NULL == bytes && size > 0) {
+        return NULL;
+    }
     char *hex_string;
     MAYBE_CHECK_SIZE_OVERFLOW(size, SIZE_MAX / 2 - 1, NULL);
 
@@ -2383,8 +2613,10 @@ static char *bytes_to_hex(uint8_t const *bytes, uint32_t size) {
         return NULL;
     }
 
-    for (uint32_t i = 0; i < size; i++) {
-        sprintf(hex_string + (2 * i), "%02X", bytes[i]);
+    if (NULL != bytes) {
+        for (uint32_t i = 0; i < size; i++) {
+            snprintf(hex_string + (2 * i), 3, "%02X", bytes[i]);
+        }
     }
 
     return hex_string;

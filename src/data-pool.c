@@ -10,7 +10,7 @@
 #include <stdlib.h>
 
 #if defined(MAXMINDDB_USE_SAFECPP)
-#include <safecpp/checked_arithmetic.h>
+    #include <safecpp/checked_arithmetic.h>
 #endif
 
 // Allocate an MMDB_data_pool_s. It initially has space for up to size
@@ -35,13 +35,15 @@ MMDB_data_pool_s *data_pool_new(size_t const size, size_t const max_size) {
         return NULL;
     }
     pool->size = initial_size;
-    pool->blocks[0] = (MMDB_entry_data_list_s *)calloc(
-        pool->size, sizeof(MMDB_entry_data_list_s));
-    if (!pool->blocks[0]) {
+    MMDB_entry_data_list_s *const first_block =
+        (MMDB_entry_data_list_s *)calloc(pool->size,
+                                         sizeof(MMDB_entry_data_list_s));
+    if (!first_block) {
         data_pool_destroy(pool);
         return NULL;
     }
-    pool->blocks[0]->pool = pool;
+    first_block->pool = pool;
+    pool->blocks[0] = first_block;
 
     pool->sizes[0] = initial_size;
     pool->capacity = initial_size;
@@ -127,14 +129,15 @@ MMDB_entry_data_list_s *data_pool_alloc(MMDB_data_pool_s *const pool) {
     if (!can_multiply(SIZE_MAX, new_size, sizeof(MMDB_entry_data_list_s))) {
         return NULL;
     }
-    pool->blocks[new_index] = (MMDB_entry_data_list_s *)calloc(
+    MMDB_entry_data_list_s *const new_block = (MMDB_entry_data_list_s *)calloc(
         new_size, sizeof(MMDB_entry_data_list_s));
-    if (!pool->blocks[new_index]) {
+    if (!new_block) {
         return NULL;
     }
 
     // We don't need to set this, but it's useful for introspection in tests.
-    pool->blocks[new_index]->pool = pool;
+    new_block->pool = pool;
+    pool->blocks[new_index] = new_block;
 
     pool->index = new_index;
     pool->block = pool->blocks[pool->index];
@@ -162,6 +165,9 @@ MMDB_entry_data_list_s *data_pool_to_list(MMDB_data_pool_s *const pool) {
 
     for (size_t i = 0; i <= pool->index; i++) {
         MMDB_entry_data_list_s *const block = pool->blocks[i];
+        if (!block) {
+            return NULL;
+        }
 
         size_t size = pool->sizes[i];
         if (i == pool->index) {
@@ -170,11 +176,17 @@ MMDB_entry_data_list_s *data_pool_to_list(MMDB_data_pool_s *const pool) {
 
         for (size_t j = 0; j < size - 1; j++) {
             MMDB_entry_data_list_s *const cur = block + j;
+            if (!cur) {
+                return NULL;
+            }
             cur->next = block + j + 1;
         }
 
         if (i < pool->index) {
             MMDB_entry_data_list_s *const last = block + size - 1;
+            if (!last) {
+                return NULL;
+            }
             last->next = pool->blocks[i + 1];
         }
     }
