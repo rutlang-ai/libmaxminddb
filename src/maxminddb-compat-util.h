@@ -49,7 +49,7 @@ mmdb_memmem(const void *l, size_t l_len, const void *s, size_t s_len) {
     const char *cs = (const char *)s;
 
     /* we need something to compare */
-    if (l_len == 0 || s_len == 0)
+    if (cl == NULL || cs == NULL || l_len == 0 || s_len == 0)
         return NULL;
 
     /* "s" must be smaller or equal to "l" */
@@ -58,12 +58,12 @@ mmdb_memmem(const void *l, size_t l_len, const void *s, size_t s_len) {
 
     /* special case where s_len == 1 */
     if (s_len == 1)
-        return memchr(l, (int)*cs, l_len);
+        return memchr(cl, (int)*cs, l_len);
 
     /* the last position where its possible to find "s" in "l" */
     last = cl + l_len - s_len;
 
-    for (cur = cl; cur <= last; cur++)
+    for (cur = cl; cur && cur <= last; cur++)
         if (cur[0] == cs[0] && memcmp(cur, cs, s_len) == 0)
             return cur;
 
@@ -99,8 +99,10 @@ mmdb_memmem(const void *l, size_t l_len, const void *s, size_t s_len) {
 static size_t mmdb_strnlen(const char *s, size_t maxlen) {
     size_t len;
 
+    if (s == NULL)
+        return 0;
     for (len = 0; len < maxlen; len++, s++) {
-        if (!*s)
+        if (!s || !*s)
             break;
     }
     return (len);
@@ -135,10 +137,24 @@ static size_t mmdb_strnlen(const char *s, size_t maxlen) {
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-static char *mmdb_strdup(const char *str) {
+#if defined(MAXMINDDB_USE_SAFECPP)
+#include <safecpp/cstring_view.h>
+#include <safecpp/non_null.h>
+#else
+#ifndef SAFECPP_NUL_TERMINATED
+#define SAFECPP_NUL_TERMINATED
+#endif
+#ifndef SAFECPP_NONNULL
+#define SAFECPP_NONNULL
+#endif
+#endif
+
+static char *mmdb_strdup(const char *str SAFECPP_NUL_TERMINATED) {
     size_t len;
     char *copy;
 
+    if (str == NULL)
+        return (NULL);
     len = strlen(str) + 1;
     if ((copy = (char *)malloc(len)) == NULL)
         return (NULL);
@@ -150,6 +166,8 @@ static char *mmdb_strndup(const char *str, size_t n) {
     size_t len;
     char *copy;
 
+    if (str == NULL)
+        return (NULL);
     len = mmdb_strnlen(str, n);
     if ((copy = (char *)malloc(len + 1)) == NULL)
         return (NULL);
